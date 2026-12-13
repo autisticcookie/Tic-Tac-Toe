@@ -2,6 +2,7 @@ const { Pool } = require('pg');
 
 const pool = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL }) : null;
 const enabled = !!pool;
+const banned = new Set();
 
 async function init() {
   if (!pool) return console.warn('DATABASE_URL not set: game history is disabled');
@@ -12,6 +13,8 @@ async function init() {
     result TEXT NOT NULL CHECK (result IN ('x','o','draw')),
     reason TEXT NOT NULL DEFAULT 'played',
     played_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  await pool.query('CREATE TABLE IF NOT EXISTS bans (user_id TEXT PRIMARY KEY, banned_at TIMESTAMPTZ NOT NULL DEFAULT now())');
+  (await pool.query('SELECT user_id FROM bans')).rows.forEach(r => banned.add(r.user_id));
   await pool.query('CREATE INDEX IF NOT EXISTS games_x ON games (player_x, played_at DESC)');
   await pool.query('CREATE INDEX IF NOT EXISTS games_o ON games (player_o, played_at DESC)');
 }
@@ -45,4 +48,15 @@ async function history(userId, limit = KEEP) {
   });
 }
 
-module.exports = { init, record, history, enabled, KEEP };
+async function ban(userId) {
+  await pool.query('INSERT INTO bans (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [userId]);
+  banned.add(userId);
+}
+const isBanned = userId => banned.has(userId);
+
+async function eraseHistory(userId) {
+  const r = await pool.query('DELETE FROM games WHERE player_x = $1 OR player_o = $1', [userId]);
+  return r.rowCount;
+}
+
+module.exports = { ban, isBanned, eraseHistory, init, record, history, enabled, KEEP };

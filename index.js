@@ -12,7 +12,15 @@ if (!DISCORD_TOKEN || !CLIENT_ID) {
 }
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
-const games = new Map(); // message id -> game
+const games = new Map();
+
+// Owner = the application's owner (or the owner of its team), looked up from Discord.
+let ownerId = null;
+async function loadOwner() {
+  const app = await client.application.fetch();
+  ownerId = app.owner?.ownerId ?? app.owner?.id ?? null; // Team has ownerId, User has id
+}
+const OWNER_ONLY = 'Only the bot owner can use this command.'; // message id -> game
 const LINES = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
 const winner = b => { for (const [a,c,d] of LINES) if (b[a] && b[a]===b[c] && b[a]===b[d]) return b[a]; };
 
@@ -47,9 +55,28 @@ function expire(msgId, g) {
 
 client.on('interactionCreate', async i => {
   try {
+    if (i.isChatInputCommand() && (i.commandName === 'ban' || i.commandName === 'eraseuserhistory')) {
+      if (i.user.id !== ownerId) return i.reply({ content: OWNER_ONLY, ephemeral: true });
+      if (!db.enabled) return i.reply({ content: 'The database is not set up yet.', ephemeral: true });
+      const user = i.options.getUser('user', true);
+      const who = `<@${user.id}>`;
+      if (i.commandName === 'ban') {
+        if (user.id === ownerId) return i.reply({ content: "You can't ban yourself.", ephemeral: true });
+        await db.ban(user.id);
+        return i.reply({ content: `${who} is banned from the bot.`, ephemeral: true, allowedMentions: { parse: [] } });
+      }
+      const n = await db.eraseHistory(user.id);
+      return i.reply({ content: `Erased ${n} game${n === 1 ? '' : 's'} from ${who}'s history.`, ephemeral: true, allowedMentions: { parse: [] } });
+    }
+
+    if ((i.isChatInputCommand() || i.isButton()) && db.isBanned(i.user.id))
+      return i.reply({ content: 'You are banned from this bot.', ephemeral: true });
+
     if (i.isChatInputCommand() && i.commandName === 'challenge') {
       const opp = i.options.getUser('opponent', true);
       const seconds = i.options.getInteger('timer');
+      if (db.isBanned(opp.id))
+        return i.reply({ content: 'That user is banned from the bot.', ephemeral: true });
       if (opp.bot || opp.id === i.user.id)
         return i.reply({ content: 'Pick another human to challenge.', ephemeral: true });
       const g = { phase: 'pending', board: Array(9).fill(null), players: [i.user.id, opp.id], turn: 0, seconds, interaction: i };
@@ -130,8 +157,16 @@ client.on('interactionCreate', async i => {
     .setIntegrationTypes([ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall])
     .setContexts([InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel])
     .addUserOption(o => o.setName('user').setDescription('Whose history to show').setRequired(true));
+  const ownerCmd = (name, desc) => new SlashCommandBuilder().setName(name).setDescription(desc)
+    .setDefaultMemberPermissions(0)
+    .setIntegrationTypes([ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall])
+    .setContexts([InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel])
+    .addUserOption(o => o.setName('user').setDescription('Which user').setRequired(true));
+  const ban = ownerCmd('ban', 'Owner only: ban a user from the bot');
+  const erase = ownerCmd('eraseuserhistory', "Owner only: erase a user's game history");
   await db.init();
-  await new REST().setToken(DISCORD_TOKEN).put(Routes.applicationCommands(CLIENT_ID), { body: [cmd.toJSON(), hist.toJSON()] });
+  await new REST().setToken(DISCORD_TOKEN).put(Routes.applicationCommands(CLIENT_ID), { body: [cmd.toJSON(), hist.toJSON(), ban.toJSON(), erase.toJSON()] });
   await client.login(DISCORD_TOKEN);
-  console.log('Bot ready');
+  await loadOwner();
+  console.log('Bot ready, owner', ownerId);
 })().catch(e => { console.error(e); process.exit(1); });
