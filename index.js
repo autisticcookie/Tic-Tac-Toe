@@ -148,6 +148,17 @@ client.on('interactionCreate', async i => {
       return;
     }
 
+    if (i.isChatInputCommand() && (i.commandName === 'friendsleaderboard' || i.commandName === 'gameleaderboard')) {
+      if (!db.enabled) return i.reply({ content: 'The database is not set up yet.', ephemeral: true });
+      const friendsBoard = i.commandName === 'friendsleaderboard';
+      const rows = await (friendsBoard ? db.topFriends(10) : db.topWins(10));
+      const title = friendsBoard ? 'Most friends' : 'Most games won';
+      const unit = friendsBoard ? 'friend' : 'win';
+      if (!rows.length) return i.reply({ content: `**${title}**\nNobody on the board yet.` });
+      const lines = rows.map((r, n) => `${n + 1}. <@${r.id}> - ${r.count} ${unit}${r.count === 1 ? '' : 's'}`);
+      return i.reply({ content: `**${title} - top ${rows.length}**\n${lines.join('\n')}`, allowedMentions: { parse: [] } });
+    }
+
     if (i.isChatInputCommand() && i.commandName === 'history') {
       if (!db.enabled) return i.reply({ content: 'Game history is not set up yet.', ephemeral: true });
       const user = i.options.getUser('user', true);
@@ -237,6 +248,8 @@ client.on('interactionCreate', async i => {
     socialCmd('removefriend', 'Remove a friend'),
     socialCmd('block', "Block a user: they can't challenge you"),
     socialCmd('unblock', 'Unblock a user you blocked'),
+    socialCmd('friendsleaderboard', 'Top 10 people with the most friends', false),
+    socialCmd('gameleaderboard', 'Top 10 people with the most games won', false),
   ];
   const ownerCmd = (name, desc) => new SlashCommandBuilder().setName(name).setDescription(desc)
     .setDefaultMemberPermissions(0)
