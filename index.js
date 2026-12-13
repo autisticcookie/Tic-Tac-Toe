@@ -20,6 +20,7 @@ async function loadOwner() {
   const app = await client.application.fetch();
   ownerId = app.owner?.ownerId ?? app.owner?.id ?? null; // Team has ownerId, User has id
 }
+const friendReqs = new Map(); // message id -> { from, to }
 const OWNER_ONLY = 'Only the bot owner can use this command.'; // message id -> game
 const LINES = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
 const winner = b => { for (const [a,c,d] of LINES) if (b[a] && b[a]===b[c] && b[a]===b[d]) return b[a]; };
@@ -76,11 +77,60 @@ client.on('interactionCreate', async i => {
     if ((i.isChatInputCommand() || i.isButton()) && db.isBanned(i.user.id))
       return i.reply({ content: 'You are banned from this bot.', ephemeral: true });
 
+    if (i.isChatInputCommand() && ['addfriend', 'friends', 'removefriend', 'block'].includes(i.commandName)) {
+      if (!db.enabled) return i.reply({ content: 'The database is not set up yet.', ephemeral: true });
+      const quiet = { parse: [] };
+      const me = i.user.id;
+      if (i.commandName === 'friends') {
+        const list = await db.friendsOf(me);
+        return i.reply({ content: list.length ? `Your friends (${list.length}):\n${list.map(f => `<@${f}>`).join('\n')}` : 'You have no friends added yet. Use /addfriend.', ephemeral: true, allowedMentions: quiet });
+      }
+      const user = i.options.getUser('user', true);
+      if (user.bot || user.id === me) return i.reply({ content: 'Pick another human.', ephemeral: true });
+      if (db.isBanned(user.id)) return i.reply({ content: 'That user is banned from the bot.', ephemeral: true });
+
+      if (i.commandName === 'block') {
+        const wasFriend = await db.block(me, user.id);
+        for (const [id, r] of friendReqs) if ((r.from === me && r.to === user.id) || (r.from === user.id && r.to === me)) friendReqs.delete(id);
+        return i.reply({ content: `You blocked <@${user.id}>. They can't challenge you or send you friend requests.${wasFriend ? ' They were removed from your friends.' : ''}`, ephemeral: true, allowedMentions: quiet });
+      }
+      if (i.commandName === 'removefriend') {
+        const was = await db.removeFriend(me, user.id);
+        return i.reply({ content: was ? `<@${user.id}> is no longer your friend.` : `<@${user.id}> isn't your friend.`, ephemeral: true, allowedMentions: quiet });
+      }
+      // addfriend
+      if (await db.blockedEither(me, user.id)) return i.reply({ content: "You can't send a friend request to that user.", ephemeral: true });
+      if (await db.areFriends(me, user.id)) return i.reply({ content: `You're already friends with <@${user.id}>.`, ephemeral: true, allowedMentions: quiet });
+      const msg = await i.reply({
+        content: `<@${user.id}>, <@${me}> wants to be your friend on Tic-Tac-Toe.`,
+        components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('friend_accept').setLabel('Accept').setStyle(ButtonStyle.Success),
+          new ButtonBuilder().setCustomId('friend_decline').setLabel('Decline').setStyle(ButtonStyle.Danger))],
+        allowedMentions: { users: [user.id] }, fetchReply: true,
+      });
+      friendReqs.set(msg.id, { from: me, to: user.id });
+      return;
+    }
+
+    if (i.isButton() && friendReqs.has(i.message.id)) {
+      const r = friendReqs.get(i.message.id);
+      if (i.user.id !== r.to)
+        return i.reply({ content: `Only <@${r.to}> can answer this friend request.`, ephemeral: true, allowedMentions: { parse: [] } });
+      friendReqs.delete(i.message.id);
+      if (i.customId === 'friend_accept' && !(await db.blockedEither(r.from, r.to))) {
+        await db.addFriend(r.from, r.to);
+        return i.update({ content: `<@${r.from}> and <@${r.to}> are now friends.`, components: [], allowedMentions: { parse: [] } });
+      }
+      return i.update({ content: `<@${r.to}> declined the friend request from <@${r.from}>.`, components: [], allowedMentions: { parse: [] } });
+    }
+
     if (i.isChatInputCommand() && i.commandName === 'challenge') {
       const opp = i.options.getUser('opponent', true);
       const seconds = i.options.getInteger('timer');
       if (db.isBanned(opp.id))
         return i.reply({ content: 'That user is banned from the bot.', ephemeral: true });
+      if (db.enabled && await db.blockedEither(i.user.id, opp.id))
+        return i.reply({ content: "You can't challenge that user.", ephemeral: true });
       if (opp.bot || opp.id === i.user.id)
         return i.reply({ content: 'Pick another human to challenge.', ephemeral: true });
       const g = { phase: 'pending', board: Array(9).fill(null), players: [i.user.id, opp.id], turn: 0, seconds, interaction: i };
@@ -113,6 +163,10 @@ client.on('interactionCreate', async i => {
       if (i.customId === 'decline') {
         games.delete(i.message.id);
         return i.update({ content: `<@${g.players[1]}> declined the challenge from <@${g.players[0]}>.`, components: [], allowedMentions: { parse: [] } });
+      }
+      if (db.enabled && await db.blockedEither(g.players[0], g.players[1])) {
+        games.delete(i.message.id);
+        return i.update({ content: 'This challenge is no longer available.', components: [], allowedMentions: { parse: [] } });
       }
       if (i.customId === 'accept') {
         g.phase = 'playing';
@@ -161,6 +215,19 @@ client.on('interactionCreate', async i => {
     .setIntegrationTypes([ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall])
     .setContexts([InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel])
     .addUserOption(o => o.setName('user').setDescription('Whose history to show').setRequired(true));
+  const socialCmd = (name, desc, withUser = true) => {
+    const c = new SlashCommandBuilder().setName(name).setDescription(desc)
+      .setIntegrationTypes([ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall])
+      .setContexts([InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel]);
+    if (withUser) c.addUserOption(o => o.setName('user').setDescription('Which user').setRequired(true));
+    return c;
+  };
+  const social = [
+    socialCmd('addfriend', 'Send a friend request'),
+    socialCmd('friends', 'Show your friends list', false),
+    socialCmd('removefriend', 'Remove a friend'),
+    socialCmd('block', "Block a user: they can't challenge you"),
+  ];
   const ownerCmd = (name, desc) => new SlashCommandBuilder().setName(name).setDescription(desc)
     .setDefaultMemberPermissions(0)
     .setIntegrationTypes([ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall])
@@ -170,7 +237,7 @@ client.on('interactionCreate', async i => {
   const unban = ownerCmd('unban', 'Owner only: unban a user from the bot');
   const erase = ownerCmd('eraseuserhistory', "Owner only: erase a user's game history");
   await db.init();
-  await new REST().setToken(DISCORD_TOKEN).put(Routes.applicationCommands(CLIENT_ID), { body: [cmd.toJSON(), hist.toJSON(), ban.toJSON(), unban.toJSON(), erase.toJSON()] });
+  await new REST().setToken(DISCORD_TOKEN).put(Routes.applicationCommands(CLIENT_ID), { body: [cmd.toJSON(), hist.toJSON(), ban.toJSON(), unban.toJSON(), erase.toJSON(), ...social.map(c => c.toJSON())] });
   await client.login(DISCORD_TOKEN);
   await loadOwner();
   console.log('Bot ready, owner', ownerId);

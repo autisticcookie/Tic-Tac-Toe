@@ -15,6 +15,8 @@ async function init() {
     played_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
   await pool.query('CREATE TABLE IF NOT EXISTS bans (user_id TEXT PRIMARY KEY, banned_at TIMESTAMPTZ NOT NULL DEFAULT now())');
   (await pool.query('SELECT user_id FROM bans')).rows.forEach(r => banned.add(r.user_id));
+  await pool.query('CREATE TABLE IF NOT EXISTS friends (user_a TEXT NOT NULL, user_b TEXT NOT NULL, PRIMARY KEY (user_a, user_b), CHECK (user_a < user_b))');
+  await pool.query('CREATE TABLE IF NOT EXISTS blocks (blocker TEXT NOT NULL, blocked TEXT NOT NULL, PRIMARY KEY (blocker, blocked))');
   await pool.query('CREATE INDEX IF NOT EXISTS games_x ON games (player_x, played_at DESC)');
   await pool.query('CREATE INDEX IF NOT EXISTS games_o ON games (player_o, played_at DESC)');
 }
@@ -64,4 +66,29 @@ async function eraseHistory(userId) {
   return r.rowCount;
 }
 
-module.exports = { ban, unban, isBanned, eraseHistory, init, record, history, enabled, KEEP };
+const pair = (a, b) => (a < b ? [a, b] : [b, a]);
+
+async function addFriend(a, b) { await pool.query('INSERT INTO friends (user_a, user_b) VALUES ($1,$2) ON CONFLICT DO NOTHING', pair(a, b)); }
+async function removeFriend(a, b) {
+  return (await pool.query('DELETE FROM friends WHERE user_a = $1 AND user_b = $2', pair(a, b))).rowCount > 0;
+}
+async function areFriends(a, b) {
+  return (await pool.query('SELECT 1 FROM friends WHERE user_a = $1 AND user_b = $2', pair(a, b))).rowCount > 0;
+}
+async function friendsOf(u) {
+  const { rows } = await pool.query('SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END AS friend FROM friends WHERE user_a = $1 OR user_b = $1', [u]);
+  return rows.map(r => r.friend);
+}
+// Blocking also removes any friendship between the two.
+async function block(blocker, blocked) {
+  await pool.query('INSERT INTO blocks (blocker, blocked) VALUES ($1,$2) ON CONFLICT DO NOTHING', [blocker, blocked]);
+  return removeFriend(blocker, blocked);
+}
+async function blockedEither(a, b) {
+  return (await pool.query('SELECT 1 FROM blocks WHERE (blocker = $1 AND blocked = $2) OR (blocker = $2 AND blocked = $1)', [a, b])).rowCount > 0;
+}
+async function hasBlocked(blocker, blocked) {
+  return (await pool.query('SELECT 1 FROM blocks WHERE blocker = $1 AND blocked = $2', [blocker, blocked])).rowCount > 0;
+}
+
+module.exports = { addFriend, removeFriend, areFriends, friendsOf, block, blockedEither, hasBlocked, ban, unban, isBanned, eraseHistory, init, record, history, enabled, KEEP };
