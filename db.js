@@ -52,6 +52,11 @@ async function ban(userId) {
   await pool.query('INSERT INTO bans (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [userId]);
   banned.add(userId);
 }
+async function unban(userId) {
+  const r = await pool.query('DELETE FROM bans WHERE user_id = $1', [userId]);
+  banned.delete(userId);
+  return r.rowCount > 0;
+}
 const isBanned = userId => banned.has(userId);
 
 async function eraseHistory(userId) {
@@ -59,4 +64,4 @@ async function eraseHistory(userId) {
   return r.rowCount;
 }
 
-module.exports = { ban, isBanned, eraseHistory, init, record, history, enabled, KEEP };
+module.exports = { ban, unban, isBanned, eraseHistory, init, record, history, enabled, KEEP };
