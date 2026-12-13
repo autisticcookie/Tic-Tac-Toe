@@ -55,7 +55,7 @@ function expire(msgId, g) {
 
 client.on('interactionCreate', async i => {
   try {
-    if (i.isChatInputCommand() && (i.commandName === 'ban' || i.commandName === 'eraseuserhistory')) {
+    if (i.isChatInputCommand() && ['ban', 'unban', 'eraseuserhistory'].includes(i.commandName)) {
       if (i.user.id !== ownerId) return i.reply({ content: OWNER_ONLY, ephemeral: true });
       if (!db.enabled) return i.reply({ content: 'The database is not set up yet.', ephemeral: true });
       const user = i.options.getUser('user', true);
@@ -64,6 +64,10 @@ client.on('interactionCreate', async i => {
         if (user.id === ownerId) return i.reply({ content: "You can't ban yourself.", ephemeral: true });
         await db.ban(user.id);
         return i.reply({ content: `${who} is banned from the bot.`, ephemeral: true, allowedMentions: { parse: [] } });
+      }
+      if (i.commandName === 'unban') {
+        const was = await db.unban(user.id);
+        return i.reply({ content: was ? `${who} is unbanned.` : `${who} was not banned.`, ephemeral: true, allowedMentions: { parse: [] } });
       }
       const n = await db.eraseHistory(user.id);
       return i.reply({ content: `Erased ${n} game${n === 1 ? '' : 's'} from ${who}'s history.`, ephemeral: true, allowedMentions: { parse: [] } });
@@ -163,9 +167,10 @@ client.on('interactionCreate', async i => {
     .setContexts([InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel])
     .addUserOption(o => o.setName('user').setDescription('Which user').setRequired(true));
   const ban = ownerCmd('ban', 'Owner only: ban a user from the bot');
+  const unban = ownerCmd('unban', 'Owner only: unban a user from the bot');
   const erase = ownerCmd('eraseuserhistory', "Owner only: erase a user's game history");
   await db.init();
-  await new REST().setToken(DISCORD_TOKEN).put(Routes.applicationCommands(CLIENT_ID), { body: [cmd.toJSON(), hist.toJSON(), ban.toJSON(), erase.toJSON()] });
+  await new REST().setToken(DISCORD_TOKEN).put(Routes.applicationCommands(CLIENT_ID), { body: [cmd.toJSON(), hist.toJSON(), ban.toJSON(), unban.toJSON(), erase.toJSON()] });
   await client.login(DISCORD_TOKEN);
   await loadOwner();
   console.log('Bot ready, owner', ownerId);
