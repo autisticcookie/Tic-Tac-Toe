@@ -56,6 +56,8 @@ function expire(msgId, g) {
 
 client.on('interactionCreate', async i => {
   try {
+    if (db.enabled) await db.touch(i.user.id).catch(e => console.error('touch failed', e.message));
+
     if (i.isChatInputCommand() && ['ban', 'unban', 'eraseuserhistory'].includes(i.commandName)) {
       if (i.user.id !== ownerId) return i.reply({ content: OWNER_ONLY, ephemeral: true });
       if (!db.enabled) return i.reply({ content: 'The database is not set up yet.', ephemeral: true });
@@ -77,7 +79,7 @@ client.on('interactionCreate', async i => {
     if ((i.isChatInputCommand() || i.isButton()) && db.isBanned(i.user.id))
       return i.reply({ content: 'You are banned from this bot.', ephemeral: true });
 
-    if (i.isChatInputCommand() && ['addfriend', 'friends', 'removefriend', 'block'].includes(i.commandName)) {
+    if (i.isChatInputCommand() && ['addfriend', 'friends', 'removefriend', 'block', 'unblock'].includes(i.commandName)) {
       if (!db.enabled) return i.reply({ content: 'The database is not set up yet.', ephemeral: true });
       const quiet = { parse: [] };
       const me = i.user.id;
@@ -93,6 +95,10 @@ client.on('interactionCreate', async i => {
         const wasFriend = await db.block(me, user.id);
         for (const [id, r] of friendReqs) if ((r.from === me && r.to === user.id) || (r.from === user.id && r.to === me)) friendReqs.delete(id);
         return i.reply({ content: `You blocked <@${user.id}>. They can't challenge you or send you friend requests.${wasFriend ? ' They were removed from your friends.' : ''}`, ephemeral: true, allowedMentions: quiet });
+      }
+      if (i.commandName === 'unblock') {
+        const was = await db.unblock(me, user.id);
+        return i.reply({ content: was ? `You unblocked <@${user.id}>. They can challenge you again; friendship is not restored.` : `<@${user.id}> wasn't blocked.`, ephemeral: true, allowedMentions: quiet });
       }
       if (i.commandName === 'removefriend') {
         const was = await db.removeFriend(me, user.id);
@@ -146,11 +152,13 @@ client.on('interactionCreate', async i => {
       if (!db.enabled) return i.reply({ content: 'Game history is not set up yet.', ephemeral: true });
       const user = i.options.getUser('user', true);
       const rows = await db.history(user.id, db.KEEP);
-      if (!rows.length) return i.reply({ content: `<@${user.id}> has no finished games yet.`, allowedMentions: { parse: [] } });
+      const fs = await db.firstSeen(user.id);
+      const added = fs ? `Added to the bot: <t:${Math.floor(new Date(fs).getTime() / 1000)}:F> (<t:${Math.floor(new Date(fs).getTime() / 1000)}:R>)` : 'Not added to the bot yet';
+      if (!rows.length) return i.reply({ content: `<@${user.id}> has no finished games yet.\n${added}`, allowedMentions: { parse: [] } });
       const icon = { Won: 'Won', Lost: 'Lost', Draw: 'Draw' };
       const lines = rows.map((r, n) => `${n + 1}. **${icon[r.outcome]}** vs <@${r.opponent}>${r.reason === 'timeout' ? ' (time ran out)' : ''} - <t:${Math.floor(new Date(r.at).getTime() / 1000)}:R>`);
       const won = rows.filter(r => r.outcome === 'Won').length, lost = rows.filter(r => r.outcome === 'Lost').length;
-      return i.reply({ content: `Last ${rows.length} games for <@${user.id}> (${won}W ${lost}L ${rows.length - won - lost}D):\n${lines.join('\n')}`, allowedMentions: { parse: [] } });
+      return i.reply({ content: `Last ${rows.length} games for <@${user.id}> (${won}W ${lost}L ${rows.length - won - lost}D):\n${lines.join('\n')}\n${added}`, allowedMentions: { parse: [] } });
     }
 
     if (!i.isButton()) return;
@@ -227,6 +235,7 @@ client.on('interactionCreate', async i => {
     socialCmd('friends', 'Show your friends list', false),
     socialCmd('removefriend', 'Remove a friend'),
     socialCmd('block', "Block a user: they can't challenge you"),
+    socialCmd('unblock', 'Unblock a user you blocked'),
   ];
   const ownerCmd = (name, desc) => new SlashCommandBuilder().setName(name).setDescription(desc)
     .setDefaultMemberPermissions(0)
