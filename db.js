@@ -18,11 +18,24 @@ async function init() {
 
 async function record(x, o, result, reason = 'played') {
   if (!pool) return;
-  try { await pool.query('INSERT INTO games (player_x, player_o, result, reason) VALUES ($1,$2,$3,$4)', [x, o, result, reason]); }
+  try {
+    await pool.query('INSERT INTO games (player_x, player_o, result, reason) VALUES ($1,$2,$3,$4)', [x, o, result, reason]);
+    await prune();
+  }
   catch (e) { console.error('record failed', e.message); }
 }
 
-async function history(userId, limit = 15) {
+// Keep only each player's newest KEEP games; a game is deleted once it is outside both players' newest KEEP.
+const KEEP = 3;
+async function prune() {
+  await pool.query(`DELETE FROM games WHERE id NOT IN (
+    SELECT id FROM (
+      SELECT id, ROW_NUMBER() OVER (PARTITION BY p ORDER BY played_at DESC, id DESC) rn
+      FROM (SELECT id, player_x AS p, played_at FROM games UNION ALL SELECT id, player_o, played_at FROM games) u
+    ) r WHERE rn <= $1)`, [KEEP]);
+}
+
+async function history(userId, limit = KEEP) {
   const { rows } = await pool.query(
     'SELECT * FROM games WHERE player_x = $1 OR player_o = $1 ORDER BY played_at DESC, id DESC LIMIT $2', [userId, limit]);
   return rows.map(r => {
@@ -32,4 +45,4 @@ async function history(userId, limit = 15) {
   });
 }
 
-module.exports = { init, record, history, enabled };
+module.exports = { init, record, history, enabled, KEEP };

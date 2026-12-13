@@ -64,7 +64,7 @@ client.on('interactionCreate', async i => {
     if (i.isChatInputCommand() && i.commandName === 'history') {
       if (!db.enabled) return i.reply({ content: 'Game history is not set up yet.', ephemeral: true });
       const user = i.options.getUser('user', true);
-      const rows = await db.history(user.id, 15);
+      const rows = await db.history(user.id, db.KEEP);
       if (!rows.length) return i.reply({ content: `<@${user.id}> has no finished games yet.`, allowedMentions: { parse: [] } });
       const icon = { Won: 'Won', Lost: 'Lost', Draw: 'Draw' };
       const lines = rows.map((r, n) => `${n + 1}. **${icon[r.outcome]}** vs <@${r.opponent}>${r.reason === 'timeout' ? ' (time ran out)' : ''} - <t:${Math.floor(new Date(r.at).getTime() / 1000)}:R>`);
@@ -126,7 +126,7 @@ client.on('interactionCreate', async i => {
     .addUserOption(o => o.setName('opponent').setDescription('Who to challenge').setRequired(true))
     .addIntegerOption(o => o.setName('timer').setDescription('Play time before the game is a draw (default: no timer)')
       .addChoices(...TIMERS.map(([name, value]) => ({ name, value }))));
-  const hist = new SlashCommandBuilder().setName('history').setDescription("Show a player's last 15 games")
+  const hist = new SlashCommandBuilder().setName('history').setDescription("Show a player's last 3 games")
     .setIntegrationTypes([ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall])
     .setContexts([InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel])
     .addUserOption(o => o.setName('user').setDescription('Whose history to show').setRequired(true));
