@@ -1,0 +1,35 @@
+const { Pool } = require('pg');
+
+const pool = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL }) : null;
+const enabled = !!pool;
+
+async function init() {
+  if (!pool) return console.warn('DATABASE_URL not set: game history is disabled');
+  await pool.query(`CREATE TABLE IF NOT EXISTS games (
+    id SERIAL PRIMARY KEY,
+    player_x TEXT NOT NULL,
+    player_o TEXT NOT NULL,
+    result TEXT NOT NULL CHECK (result IN ('x','o','draw')),
+    reason TEXT NOT NULL DEFAULT 'played',
+    played_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  await pool.query('CREATE INDEX IF NOT EXISTS games_x ON games (player_x, played_at DESC)');
+  await pool.query('CREATE INDEX IF NOT EXISTS games_o ON games (player_o, played_at DESC)');
+}
+
+async function record(x, o, result, reason = 'played') {
+  if (!pool) return;
+  try { await pool.query('INSERT INTO games (player_x, player_o, result, reason) VALUES ($1,$2,$3,$4)', [x, o, result, reason]); }
+  catch (e) { console.error('record failed', e.message); }
+}
+
+async function history(userId, limit = 15) {
+  const { rows } = await pool.query(
+    'SELECT * FROM games WHERE player_x = $1 OR player_o = $1 ORDER BY played_at DESC, id DESC LIMIT $2', [userId, limit]);
+  return rows.map(r => {
+    const asX = r.player_x === userId;
+    const outcome = r.result === 'draw' ? 'Draw' : (r.result === 'x') === asX ? 'Won' : 'Lost';
+    return { opponent: asX ? r.player_o : r.player_x, outcome, reason: r.reason, at: r.played_at };
+  });
+}
+
+module.exports = { init, record, history, enabled };
