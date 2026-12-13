@@ -1,4 +1,7 @@
-const { Client, GatewayIntentBits, ActionRowBuilder, ButtonBuilder, ButtonStyle, REST, Routes, SlashCommandBuilder } = require('discord.js');
+const {
+  Client, GatewayIntentBits, ActionRowBuilder, ButtonBuilder, ButtonStyle, REST, Routes,
+  SlashCommandBuilder, InteractionContextType, ApplicationIntegrationType,
+} = require('discord.js');
 
 const { DISCORD_TOKEN, CLIENT_ID } = process.env;
 if (!DISCORD_TOKEN || !CLIENT_ID) {
@@ -7,40 +10,105 @@ if (!DISCORD_TOKEN || !CLIENT_ID) {
 }
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
-const games = new Map();
+const games = new Map(); // message id -> game
 const LINES = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
 const winner = b => { for (const [a,c,d] of LINES) if (b[a] && b[a]===b[c] && b[a]===b[d]) return b[a]; };
 
-const render = (g, over) => [0,1,2].map(r => new ActionRowBuilder().addComponents(
+const TIMERS = [
+  ['30 seconds', 30], ['1 minute', 60], ['5 minutes', 300], ['10 minutes', 600],
+  ['15 minutes', 900], ['30 minutes', 1800], ['1 hour', 3600],
+];
+const label = s => (TIMERS.find(t => t[1] === s) || [`${s}s`])[0];
+
+const board = (g, over) => [0,1,2].map(r => new ActionRowBuilder().addComponents(
   [0,1,2].map(c => { const i = r*3+c;
     return new ButtonBuilder().setCustomId(`ttt:${i}`).setLabel(g.board[i] || '\u200b')
       .setStyle(g.board[i]==='X' ? ButtonStyle.Primary : g.board[i]==='O' ? ButtonStyle.Danger : ButtonStyle.Secondary)
       .setDisabled(over || !!g.board[i]); })));
 
+const invite = g => [new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId('accept').setLabel('Accept').setStyle(ButtonStyle.Success),
+  new ButtonBuilder().setCustomId('decline').setLabel('Decline').setStyle(ButtonStyle.Danger))];
+
+const turnText = g => `<@${g.players[0]}> (X) vs <@${g.players[1]}> (O)` +
+  (g.deadline ? ` - ends <t:${Math.floor(g.deadline/1000)}:R> as a draw` : '') +
+  `\n<@${g.players[g.turn]}>'s turn`;
+
+const DRAW_TEXT = g => `Time's up - <@${g.players[0]}> vs <@${g.players[1]}> ended in a draw.`;
+
+function expire(msgId, g) {
+  if (!games.has(msgId)) return;
+  games.delete(msgId);
+  g.interaction.editReply({ content: DRAW_TEXT(g), components: board(g, true), allowedMentions: { parse: [] } }).catch(() => {});
+}
+
 client.on('interactionCreate', async i => {
-  if (i.isChatInputCommand() && i.commandName === 'tictactoe') {
-    const opp = i.options.getUser('opponent');
-    if (opp.bot || opp.id === i.user.id) return i.reply({ content: 'Pick another human opponent.', ephemeral: true });
-    const g = { board: Array(9).fill(null), players: [i.user.id, opp.id], turn: 0 };
-    const msg = await i.reply({ content: `<@${g.players[0]}> (X) vs <@${g.players[1]}> (O) - X goes first`, components: render(g), fetchReply: true });
-    games.set(msg.id, g);
-  } else if (i.isButton() && i.customId.startsWith('ttt:')) {
+  try {
+    if (i.isChatInputCommand() && i.commandName === 'challenge') {
+      const opp = i.options.getUser('opponent', true);
+      const seconds = i.options.getInteger('timer');
+      if (opp.bot || opp.id === i.user.id)
+        return i.reply({ content: 'Pick another human to challenge.', ephemeral: true });
+      const g = { phase: 'pending', board: Array(9).fill(null), players: [i.user.id, opp.id], turn: 0, seconds, interaction: i };
+      const msg = await i.reply({
+        content: `<@${opp.id}>, <@${i.user.id}> challenges you to tic-tac-toe! Timer: ${seconds ? label(seconds) : 'none'}.`,
+        components: invite(g), allowedMentions: { users: [opp.id] }, fetchReply: true,
+      });
+      games.set(msg.id, g);
+      return;
+    }
+
+    if (!i.isButton()) return;
     const g = games.get(i.message.id);
     if (!g) return i.reply({ content: 'This game has ended.', ephemeral: true });
-    if (i.user.id !== g.players[g.turn]) return i.reply({ content: 'Not your turn.', ephemeral: true });
+
+    if (g.phase === 'pending') {
+      if (i.user.id !== g.players[1])
+        return i.reply({ content: `Only <@${g.players[1]}> can answer this challenge.`, ephemeral: true, allowedMentions: { parse: [] } });
+      if (i.customId === 'decline') {
+        games.delete(i.message.id);
+        return i.update({ content: `<@${g.players[1]}> declined the challenge from <@${g.players[0]}>.`, components: [], allowedMentions: { parse: [] } });
+      }
+      if (i.customId === 'accept') {
+        g.phase = 'playing';
+        if (g.seconds) {
+          g.deadline = Date.now() + g.seconds * 1000;
+          g.timeout = setTimeout(() => expire(i.message.id, g), g.seconds * 1000);
+        }
+        return i.update({ content: turnText(g), components: board(g), allowedMentions: { parse: [] } });
+      }
+      return;
+    }
+
+    if (!i.customId.startsWith('ttt:')) return;
+    if (g.deadline && Date.now() >= g.deadline) {
+      games.delete(i.message.id);
+      return i.update({ content: DRAW_TEXT(g), components: board(g, true), allowedMentions: { parse: [] } });
+    }
+    if (i.user.id !== g.players[g.turn])
+      return i.reply({ content: g.players.includes(i.user.id) ? 'Not your turn.' : 'This is not your game.', ephemeral: true });
+
     g.board[+i.customId.split(':')[1]] = g.turn ? 'O' : 'X';
     const w = winner(g.board), full = g.board.every(Boolean);
     const mover = i.user.id;
     g.turn ^= 1;
-    const text = w ? `<@${mover}> wins!` : full ? "It's a draw." : `<@${g.players[g.turn]}>'s turn`;
-    await i.update({ content: text, components: render(g, !!w || full) });
-    if (w || full) games.delete(i.message.id);
-  }
+    if (w || full) {
+      clearTimeout(g.timeout);
+      games.delete(i.message.id);
+      return i.update({ content: w ? `<@${mover}> wins!` : "It's a draw.", components: board(g, true), allowedMentions: { parse: [] } });
+    }
+    g.interaction = i; // fresh token for the timeout edit
+    return i.update({ content: turnText(g), components: board(g), allowedMentions: { parse: [] } });
+  } catch (e) { console.error(e); }
 });
 
 (async () => {
-  const cmd = new SlashCommandBuilder().setName('tictactoe').setDescription('Play tic-tac-toe')
-    .addUserOption(o => o.setName('opponent').setDescription('Who to play').setRequired(true));
+  const cmd = new SlashCommandBuilder().setName('challenge').setDescription('Challenge someone to tic-tac-toe')
+    .setIntegrationTypes([ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall])
+    .setContexts([InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel])
+    .addUserOption(o => o.setName('opponent').setDescription('Who to challenge').setRequired(true))
+    .addIntegerOption(o => o.setName('timer').setDescription('Play time before the game is a draw (default: no timer)')
+      .addChoices(...TIMERS.map(([name, value]) => ({ name, value }))));
   await new REST().setToken(DISCORD_TOKEN).put(Routes.applicationCommands(CLIENT_ID), { body: [cmd.toJSON()] });
   await client.login(DISCORD_TOKEN);
   console.log('Bot ready');
