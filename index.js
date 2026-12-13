@@ -153,7 +153,8 @@ client.on('interactionCreate', async i => {
       const user = i.options.getUser('user', true);
       const rows = await db.history(user.id, db.KEEP);
       const fs = await db.firstSeen(user.id);
-      const added = fs ? `Added to the bot: <t:${Math.floor(new Date(fs).getTime() / 1000)}:F> (<t:${Math.floor(new Date(fs).getTime() / 1000)}:R>)` : 'Not added to the bot yet';
+      const ts = fs ? Math.floor(new Date(fs).getTime() / 1000) : null;
+      const added = ts ? `Account created: <t:${ts}:d> <t:${ts}:t>` : 'Account created: not in the database yet';
       if (!rows.length) return i.reply({ content: `<@${user.id}> has no finished games yet.\n${added}`, allowedMentions: { parse: [] } });
       const icon = { Won: 'Won', Lost: 'Lost', Draw: 'Draw' };
       const lines = rows.map((r, n) => `${n + 1}. **${icon[r.outcome]}** vs <@${r.opponent}>${r.reason === 'timeout' ? ' (time ran out)' : ''} - <t:${Math.floor(new Date(r.at).getTime() / 1000)}:R>`);
