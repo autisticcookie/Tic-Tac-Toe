@@ -3,6 +3,8 @@ const {
   SlashCommandBuilder, InteractionContextType, ApplicationIntegrationType,
 } = require('discord.js');
 
+const db = require('./db');
+
 const { DISCORD_TOKEN, CLIENT_ID } = process.env;
 if (!DISCORD_TOKEN || !CLIENT_ID) {
   console.error('Missing DISCORD_TOKEN or CLIENT_ID');
@@ -39,6 +41,7 @@ const DRAW_TEXT = g => `Time's up - <@${g.players[0]}> vs <@${g.players[1]}> end
 function expire(msgId, g) {
   if (!games.has(msgId)) return;
   games.delete(msgId);
+  db.record(g.players[0], g.players[1], 'draw', 'timeout');
   g.interaction.editReply({ content: DRAW_TEXT(g), components: board(g, true), allowedMentions: { parse: [] } }).catch(() => {});
 }
 
@@ -56,6 +59,17 @@ client.on('interactionCreate', async i => {
       });
       games.set(msg.id, g);
       return;
+    }
+
+    if (i.isChatInputCommand() && i.commandName === 'history') {
+      if (!db.enabled) return i.reply({ content: 'Game history is not set up yet.', ephemeral: true });
+      const user = i.options.getUser('user', true);
+      const rows = await db.history(user.id, db.KEEP);
+      if (!rows.length) return i.reply({ content: `<@${user.id}> has no finished games yet.`, allowedMentions: { parse: [] } });
+      const icon = { Won: 'Won', Lost: 'Lost', Draw: 'Draw' };
+      const lines = rows.map((r, n) => `${n + 1}. **${icon[r.outcome]}** vs <@${r.opponent}>${r.reason === 'timeout' ? ' (time ran out)' : ''} - <t:${Math.floor(new Date(r.at).getTime() / 1000)}:R>`);
+      const won = rows.filter(r => r.outcome === 'Won').length, lost = rows.filter(r => r.outcome === 'Lost').length;
+      return i.reply({ content: `Last ${rows.length} games for <@${user.id}> (${won}W ${lost}L ${rows.length - won - lost}D):\n${lines.join('\n')}`, allowedMentions: { parse: [] } });
     }
 
     if (!i.isButton()) return;
@@ -83,6 +97,8 @@ client.on('interactionCreate', async i => {
     if (!i.customId.startsWith('ttt:')) return;
     if (g.deadline && Date.now() >= g.deadline) {
       games.delete(i.message.id);
+      clearTimeout(g.timeout);
+      db.record(g.players[0], g.players[1], 'draw', 'timeout');
       return i.update({ content: DRAW_TEXT(g), components: board(g, true), allowedMentions: { parse: [] } });
     }
     if (i.user.id !== g.players[g.turn])
@@ -95,6 +111,7 @@ client.on('interactionCreate', async i => {
     if (w || full) {
       clearTimeout(g.timeout);
       games.delete(i.message.id);
+      db.record(g.players[0], g.players[1], w ? (w === 'X' ? 'x' : 'o') : 'draw');
       return i.update({ content: w ? `<@${mover}> wins!` : "It's a draw.", components: board(g, true), allowedMentions: { parse: [] } });
     }
     g.interaction = i; // fresh token for the timeout edit
@@ -109,7 +126,12 @@ client.on('interactionCreate', async i => {
     .addUserOption(o => o.setName('opponent').setDescription('Who to challenge').setRequired(true))
     .addIntegerOption(o => o.setName('timer').setDescription('Play time before the game is a draw (default: no timer)')
       .addChoices(...TIMERS.map(([name, value]) => ({ name, value }))));
-  await new REST().setToken(DISCORD_TOKEN).put(Routes.applicationCommands(CLIENT_ID), { body: [cmd.toJSON()] });
+  const hist = new SlashCommandBuilder().setName('history').setDescription("Show a player's last 3 games")
+    .setIntegrationTypes([ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall])
+    .setContexts([InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel])
+    .addUserOption(o => o.setName('user').setDescription('Whose history to show').setRequired(true));
+  await db.init();
+  await new REST().setToken(DISCORD_TOKEN).put(Routes.applicationCommands(CLIENT_ID), { body: [cmd.toJSON(), hist.toJSON()] });
   await client.login(DISCORD_TOKEN);
   console.log('Bot ready');
 })().catch(e => { console.error(e); process.exit(1); });
