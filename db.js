@@ -17,6 +17,11 @@ async function init() {
   (await pool.query('SELECT user_id FROM bans')).rows.forEach(r => banned.add(r.user_id));
   await pool.query('CREATE TABLE IF NOT EXISTS friends (user_a TEXT NOT NULL, user_b TEXT NOT NULL, PRIMARY KEY (user_a, user_b), CHECK (user_a < user_b))');
   await pool.query('CREATE TABLE IF NOT EXISTS blocks (blocker TEXT NOT NULL, blocked TEXT NOT NULL, PRIMARY KEY (blocker, blocked))');
+  await pool.query('CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY, first_seen TIMESTAMPTZ NOT NULL DEFAULT now())');
+  // Users who played before this table existed: use their oldest game as first_seen.
+  await pool.query(`INSERT INTO users (user_id, first_seen)
+    SELECT p, MIN(played_at) FROM (SELECT player_x AS p, played_at FROM games UNION ALL SELECT player_o, played_at FROM games) u
+    GROUP BY p ON CONFLICT DO NOTHING`);
   await pool.query('CREATE INDEX IF NOT EXISTS games_x ON games (player_x, played_at DESC)');
   await pool.query('CREATE INDEX IF NOT EXISTS games_o ON games (player_o, played_at DESC)');
 }
@@ -24,6 +29,7 @@ async function init() {
 async function record(x, o, result, reason = 'played') {
   if (!pool) return;
   try {
+    await touch(x); await touch(o);
     await pool.query('INSERT INTO games (player_x, player_o, result, reason) VALUES ($1,$2,$3,$4)', [x, o, result, reason]);
     await prune();
   }
@@ -66,6 +72,20 @@ async function eraseHistory(userId) {
   return r.rowCount;
 }
 
+const seen = new Set(); // users already known to exist, to skip repeat writes
+async function touch(userId) {
+  if (!pool || seen.has(userId)) return;
+  await pool.query('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [userId]);
+  seen.add(userId);
+}
+async function firstSeen(userId) {
+  const { rows } = await pool.query('SELECT first_seen FROM users WHERE user_id = $1', [userId]);
+  return rows[0]?.first_seen ?? null;
+}
+async function unblock(blocker, blocked) {
+  return (await pool.query('DELETE FROM blocks WHERE blocker = $1 AND blocked = $2', [blocker, blocked])).rowCount > 0;
+}
+
 const pair = (a, b) => (a < b ? [a, b] : [b, a]);
 
 async function addFriend(a, b) { await pool.query('INSERT INTO friends (user_a, user_b) VALUES ($1,$2) ON CONFLICT DO NOTHING', pair(a, b)); }
@@ -91,4 +111,4 @@ async function hasBlocked(blocker, blocked) {
   return (await pool.query('SELECT 1 FROM blocks WHERE blocker = $1 AND blocked = $2', [blocker, blocked])).rowCount > 0;
 }
 
-module.exports = { addFriend, removeFriend, areFriends, friendsOf, block, blockedEither, hasBlocked, ban, unban, isBanned, eraseHistory, init, record, history, enabled, KEEP };
+module.exports = { touch, firstSeen, unblock, addFriend, removeFriend, areFriends, friendsOf, block, blockedEither, hasBlocked, ban, unban, isBanned, eraseHistory, init, record, history, enabled, KEEP };
